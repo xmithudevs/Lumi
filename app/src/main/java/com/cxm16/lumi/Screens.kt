@@ -1,0 +1,264 @@
+package com.cxm16.lumi
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private fun tint(art: Art?, prefs: Prefs) = if (prefs.albumColours && art != null) art.color else Color(0xFF2E3A6E)
+
+@Composable
+private fun Backdrop(art: Art?, prefs: Prefs) {
+    val color by animateColorAsState(tint(art, prefs), tween(900), label = "tint")
+    FluidBackground(color, listOf(Color.White.copy(alpha = 0.18f), Mint.copy(alpha = 0.3f), Color.Black.copy(alpha = 0.35f)))
+}
+
+private fun clock(ms: Long) = "%d:%02d".format(ms / 60000, ms / 1000 % 60)
+
+@Composable
+private fun Controls(player: Player) {
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val total = player.duration.coerceAtLeast(1)
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Slider(
+            value = dragging ?: (player.position.toFloat() / total).coerceIn(0f, 1f),
+            onValueChange = { dragging = it },
+            onValueChangeFinished = { dragging?.let { player.seek((it * total).toLong()) }; dragging = null },
+            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(alpha = 0.3f)),
+        )
+        Row(Modifier.fillMaxWidth()) {
+            Text(clock(player.position), Modifier.weight(1f), color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+            Text(clock(player.duration), color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.CenterVertically) {
+            Control(Icons.Rounded.SkipPrevious, "Previous", 48) { player.previous() }
+            Control(if (player.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play or pause", 64) { player.toggle() }
+            Control(Icons.Rounded.SkipNext, "Next", 48) { player.next() }
+        }
+    }
+}
+
+@Composable
+private fun Control(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, size: Int, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size((size + 12).dp)) {
+        Icon(icon, label, Modifier.size(size.dp), tint = Color.White)
+    }
+}
+
+@Composable
+private fun RoundButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(40.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, tint = Color.White) }
+}
+
+@Composable
+private fun Header(player: Player, onClose: () -> Unit, menu: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        RoundButton(Icons.Rounded.KeyboardArrowDown, "Close", onClose)
+        Column(Modifier.weight(1f)) {
+            Text(player.song?.title ?: "Nothing playing", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(player.song?.artist ?: "", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1)
+        }
+        Box {
+            RoundButton(Icons.Rounded.MoreHoriz, "More") { open = true }
+            DropdownMenu(open, { open = false }, shape = RoundedCornerShape(18.dp)) { menu { open = false } }
+        }
+    }
+}
+
+@Composable
+fun NowPlaying(player: Player, art: Art?, prefs: Prefs, onClose: () -> Unit, onLyrics: () -> Unit) {
+    val scale by animateFloatAsState(if (player.playing) 1f else 0.85f, spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessLow), label = "cover")
+    Box(Modifier.fillMaxSize()) {
+        Backdrop(art, prefs)
+        Column(Modifier.fillMaxSize().systemBarsPadding().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Header(player, onClose) { close ->
+                DropdownMenuItem({ Text("Lyrics") }, { close(); onLyrics() }, leadingIcon = { Icon(Icons.Rounded.Lyrics, null) })
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.aspectRatio(1f).fillMaxSize(scale).clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val image = art?.image
+                    if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    else Icon(Icons.Rounded.MusicNote, null, Modifier.size(96.dp), tint = Color.White)
+                }
+            }
+            Controls(player)
+            TextButton(onClick = onLyrics) { Text("Lyrics", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+@Composable
+fun LyricsScreen(player: Player, art: Art?, prefs: Prefs, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val song = player.song
+    var lyrics by remember(song) { mutableStateOf<Lyrics?>(null) }
+    var status by remember(song) { mutableStateOf("Looking for lyrics…") }
+    var controls by remember { mutableStateOf(false) }
+    var touched by remember { mutableIntStateOf(0) }
+
+    fun online() {
+        val current = song ?: return
+        lyrics = null
+        status = "Looking for lyrics…"
+        scope.launch {
+            val found = withContext(Dispatchers.IO) { fetchLrclib(current.title, current.artist) }
+            lyrics = found
+            status = "No lyrics found. Import a file from the menu."
+        }
+    }
+    LaunchedEffect(song) { online() }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val found = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openInputStream(uri)?.use { it.bufferedReader().readText() } }.getOrNull()
+                    ?.let { parseLyrics(it, "Your file") }
+            }
+            if (found != null && found.lines.isNotEmpty()) lyrics = found
+            else status = "Could not read lyrics from that file."
+        }
+    }
+    LaunchedEffect(touched) {
+        if (touched > 0) {
+            controls = true
+            delay(4000)
+            controls = false
+        }
+    }
+
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectVerticalDragGestures { _, dy -> if (dy < -4) touched++ } }) {
+        Backdrop(art, prefs)
+        Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp)) {
+            Header(player, onClose) { close ->
+                DropdownMenuItem({ Text("LRCLIB") }, { close(); online() }, leadingIcon = { Icon(Icons.Rounded.Cloud, null) })
+                DropdownMenuItem({ Text("Upload LRC, TTML or TXT") }, { close(); picker.launch(arrayOf("*/*")) }, leadingIcon = { Icon(Icons.Rounded.UploadFile, null) })
+            }
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                val shown = lyrics
+                if (shown == null || shown.lines.isEmpty()) {
+                    Text(status, Modifier.align(Alignment.Center), color = Color.White, fontSize = 18.sp)
+                } else if (shown.synced) {
+                    FlowingLyrics(shown, player, prefs.wordByWord) { picker.launch(arrayOf("*/*")) }
+                } else {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 24.dp)) {
+                        shown.lines.forEach { Text(it.text, color = Color.White, fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp)) }
+                        Footer(shown.source) { picker.launch(arrayOf("*/*")) }
+                    }
+                }
+            }
+            AnimatedVisibility(controls, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) { Controls(player) }
+        }
+    }
+}
+
+@Composable
+private fun Footer(source: String, onChange: () -> Unit) {
+    val links = LocalUriHandler.current
+    Column(Modifier.padding(vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Lyrics from $source", color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp)
+        Text("Star GitHub ★", Modifier.clickable { links.openUri("https://github.com/xmithudevs/Lumi") }, color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp)
+        Text("🔃 Change lyrics", Modifier.clickable(onClick = onChange), color = Color.White.copy(alpha = 0.7f), fontSize = 16.sp)
+    }
+}
+
+/** Each line springs to its new place slightly after the one above it. */
+@Composable
+private fun FlowingLyrics(lyrics: Lyrics, player: Player, wordByWord: Boolean, onChange: () -> Unit) {
+    val lines = lyrics.lines
+    val active = lines.indexOfLast { it.start <= player.position }.coerceAtLeast(0)
+    val heights = remember(lyrics) { mutableStateMapOf<Int, Int>() }
+    val fallback = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.roundToPx() }
+    val anchor = fallback
+
+    fun height(i: Int) = heights[i] ?: fallback
+    fun offsetOf(i: Int): Int =
+        if (i >= active) anchor + (active until i).sumOf { height(it) }
+        else anchor - (i until active).sumOf { height(it) }
+
+    Box(Modifier.fillMaxSize()) {
+        // lines.size is the extra slot for the footer.
+        for (i in (active - 4).coerceAtLeast(0)..(active + 8).coerceAtMost(lines.size)) {
+            key(lyrics, i) {
+                val target = offsetOf(i)
+                val y = remember { Animatable(target.toFloat()) }
+                LaunchedEffect(target) {
+                    delay(((i - active + 1).coerceIn(0, 6) * 55).toLong())
+                    y.animateTo(target.toFloat(), spring(dampingRatio = 0.72f, stiffness = 120f))
+                }
+                val place = Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true)
+                    .offset { IntOffset(0, y.value.roundToInt()) }
+                if (i == lines.size) {
+                    Box(place) { Footer(lyrics.source, onChange) }
+                } else {
+                    val line = lines[i]
+                    val far = abs(i - active)
+                    val alpha by animateFloatAsState(if (far == 0) 1f else if (i < active) 0.25f else 0.45f, label = "alpha")
+                    val soft by animateDpAsState((far.coerceAtMost(3)).dp, label = "blur")
+                    val text = buildAnnotatedString {
+                        if (far == 0 && wordByWord && line.words.isNotEmpty()) {
+                            line.words.forEach { word ->
+                                val sung = word.start <= player.position
+                                withStyle(SpanStyle(color = Color.White.copy(alpha = if (sung) 1f else 0.35f))) { append(word.text) }
+                            }
+                        } else append(line.text)
+                    }
+                    Text(
+                        text,
+                        place.onSizeChanged { heights[i] = it.height }
+                            .clickable { player.seek(line.start) }
+                            .padding(vertical = 12.dp)
+                            .alpha(alpha)
+                            .blur(soft, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded),
+                        color = Color.White,
+                        fontSize = 28.sp,
+                        lineHeight = 34.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,2 +1,7 @@
 # Lumi
-A simple &amp; cool YouTube music client built by xMithu16.
+
+A music app for Android, built with Jetpack Compose.
+
+Builds: Actions > Build APK > `lumi-apk`.
+
+Inspired by MochyMusic, Metrolist and Bitchord.
