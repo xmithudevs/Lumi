@@ -3,6 +3,7 @@
 package com.cxm16.lumi
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -36,6 +37,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,12 +55,6 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-val Ink = Color(0xFF1B1E2B)
-val Mist = Color(0xFFF1F4F9)
-val Accent = Color(0xFF5566D9)
-val Mint = Color(0xFF4DB6AC)
-val Soft = Color(0xFF6B7185)
-
 enum class Tab(val label: String, val icon: ImageVector) {
     Home("Home", Icons.Rounded.Home),
     Library("Library", Icons.Rounded.LibraryMusic),
@@ -73,12 +70,27 @@ class Prefs(context: Context) {
     var glass by saved("glass", true)
     var albumColours by saved("album", true)
     var wordByWord by saved("words", true)
+    var reduceMotion by saved("calm", false)
+    var skipSilence by saved("silence", false)
+    var lyricCentre by saved("centre", false)
+    var theme by number("theme", 0)
+    var speed by number("speed", 100)
+    var lyricSize by number("lyricSize", 28)
     var name by mutableStateOf(store.getString("name", "") ?: "")
         private set
 
     fun rename(value: String) {
         name = value
         store.edit().putString("name", value).apply()
+    }
+
+    private fun number(key: String, default: Int) = object {
+        val state = mutableIntStateOf(store.getInt(key, default))
+        operator fun getValue(owner: Any?, p: kotlin.reflect.KProperty<*>) = state.intValue
+        operator fun setValue(owner: Any?, p: kotlin.reflect.KProperty<*>, v: Int) {
+            state.intValue = v
+            store.edit().putInt(key, v).apply()
+        }
     }
 
     private fun saved(key: String, default: Boolean) = object {
@@ -95,9 +107,11 @@ class Prefs(context: Context) {
 @Composable
 fun FluidBackground(base: Color, blobs: List<Color>, modifier: Modifier = Modifier) {
     val t = rememberInfiniteTransition(label = "fluid")
-    val a by t.animateFloat(0f, 1f, infiniteRepeatable(tween(9000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "a")
-    val b by t.animateFloat(1f, 0f, infiniteRepeatable(tween(13000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "b")
+    val driftA by t.animateFloat(0f, 1f, infiniteRepeatable(tween(9000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "a")
+    val driftB by t.animateFloat(1f, 0f, infiniteRepeatable(tween(13000, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "b")
     Canvas(modifier.fillMaxSize().background(base)) {
+        val a = if (calm) 0.3f else driftA
+        val b = if (calm) 0.6f else driftB
         val spots = listOf(
             Offset(size.width * a, size.height * 0.15f * (1 + b)),
             Offset(size.width * b, size.height * (0.4f + 0.3f * a)),
@@ -113,18 +127,18 @@ fun FluidBackground(base: Color, blobs: List<Color>, modifier: Modifier = Modifi
 
 @Composable
 private fun Glass(haze: HazeState, on: Boolean, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
-    val style = HazeStyle(backgroundColor = Mist, tints = listOf(HazeTint(Color.White.copy(alpha = 0.55f))), blurRadius = 24.dp)
+    val style = HazeStyle(backgroundColor = Mist, tints = listOf(HazeTint(Panel.copy(alpha = 0.6f))), blurRadius = 24.dp)
     Box(
         modifier
             .clip(RoundedCornerShape(40.dp))
-            .then(if (on) Modifier.hazeEffect(state = haze, style = style) else Modifier.background(Color.White))
-            .border(1.dp, Brush.verticalGradient(listOf(Color.White, Color.White.copy(alpha = 0.2f))), RoundedCornerShape(40.dp)),
+            .then(if (on) Modifier.hazeEffect(state = haze, style = style) else Modifier.background(Panel))
+            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = if (palette.dark) 0.25f else 1f), Color.White.copy(alpha = 0.08f))), RoundedCornerShape(40.dp)),
         content = content,
     )
 }
 
 @Composable
-private fun Toggle(checked: Boolean, onChange: (Boolean) -> Unit) {
+fun Toggle(checked: Boolean, onChange: (Boolean) -> Unit) {
     val x by animateDpAsState(if (checked) 22.dp else 0.dp, spring(dampingRatio = 0.65f), label = "knob")
     val track by animateColorAsState(if (checked) Color(0xFF34C759) else Color(0xFFD8DAE2), label = "track")
     Box(Modifier.size(62.dp, 30.dp).clip(CircleShape).background(track).clickable { onChange(!checked) }.padding(2.dp)) {
@@ -133,7 +147,7 @@ private fun Toggle(checked: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun Cover(art: Art?, modifier: Modifier, corner: Int = 12) {
+fun Cover(art: Art?, modifier: Modifier, corner: Int = 12) {
     Box(
         modifier.clip(RoundedCornerShape(corner.dp)).background(Brush.linearGradient(listOf(art?.color ?: Accent, Mint))),
         contentAlignment = Alignment.Center,
@@ -145,7 +159,7 @@ private fun Cover(art: Art?, modifier: Modifier, corner: Int = 12) {
 }
 
 @Composable
-private fun rememberArt(song: Song?): Art? {
+fun rememberArt(song: Song?): Art? {
     val context = LocalContext.current
     val art by produceState<Art?>(null, song) {
         value = song?.let { withContext(Dispatchers.IO) { cachedArt(context, it) } }
@@ -157,8 +171,30 @@ private fun rememberArt(song: Song?): Art? {
 fun LumiApp(player: Player) {
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
-    MaterialTheme(colorScheme = lightColorScheme(primary = Accent, background = Mist, onBackground = Ink, surface = Color.White, onSurface = Ink)) {
-        if (!prefs.introDone) Intro(prefs) else Main(player, prefs)
+    val system = isSystemInDarkTheme()
+    val chosen = when (prefs.theme) {
+        1 -> DarkPalette
+        2 -> BlackPalette
+        3 -> if (system) DarkPalette else LightPalette
+        else -> LightPalette
+    }
+    SideEffect {
+        palette = chosen
+        calm = prefs.reduceMotion
+    }
+    val view = LocalView.current
+    SideEffect {
+        (view.context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, view).isAppearanceLightStatusBars = !chosen.dark }
+    }
+    val scheme = if (chosen.dark) {
+        darkColorScheme(primary = Accent, background = chosen.background, surface = chosen.surface, surfaceContainer = chosen.surface, surfaceContainerHigh = chosen.surface, onBackground = chosen.text, onSurface = chosen.text)
+    } else {
+        lightColorScheme(primary = Accent, background = chosen.background, surface = chosen.surface, surfaceContainer = chosen.surface, surfaceContainerHigh = chosen.surface, onBackground = chosen.text, onSurface = chosen.text)
+    }
+    MaterialTheme(colorScheme = scheme) {
+        Surface(color = Mist, contentColor = Ink) {
+            if (!prefs.introDone) Intro(prefs) else Main(player, prefs)
+        }
     }
 }
 
@@ -167,7 +203,7 @@ private fun Intro(prefs: Prefs) {
     var page by remember { mutableIntStateOf(0) }
     BackHandler(page > 0) { page-- }
     Box(Modifier.fillMaxSize()) {
-        FluidBackground(Color(0xFFEAF0FA), listOf(Color(0x996C8CFF), Color(0x997FD8D0), Color(0x88A58BEA)))
+        FluidBackground(Mist, listOf(Color(0x996C8CFF), Color(0x997FD8D0), Color(0x88A58BEA)))
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(28.dp)) {
             AnimatedContent(page, Modifier.weight(1f), label = "intro") { p ->
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -180,7 +216,7 @@ private fun Intro(prefs: Prefs) {
                         1 -> {
                             Title("What should we call you?")
                             Body("Optional. It stays on this phone.")
-                            Box(Modifier.fillMaxWidth().clip(CircleShape).background(Color.White.copy(alpha = 0.75f)).padding(22.dp, 18.dp)) {
+                            Box(Modifier.fillMaxWidth().clip(CircleShape).background(Panel.copy(alpha = 0.75f)).padding(22.dp, 18.dp)) {
                                 if (prefs.name.isEmpty()) Text("Your name", color = Soft, fontSize = 17.sp)
                                 BasicTextField(prefs.name, { prefs.rename(it.take(30)) }, Modifier.fillMaxWidth(), singleLine = true, textStyle = TextStyle(color = Ink, fontSize = 17.sp))
                             }
@@ -201,7 +237,7 @@ private fun Intro(prefs: Prefs) {
 private fun Title(text: String) = Text(text, fontSize = 36.sp, lineHeight = 42.sp, fontWeight = FontWeight.ExtraBold, color = Ink)
 
 @Composable
-private fun Body(text: String) = Text(text, fontSize = 18.sp, lineHeight = 26.sp, color = Soft)
+fun Body(text: String) = Text(text, fontSize = 18.sp, lineHeight = 26.sp, color = Soft)
 
 @Composable
 private fun AboutDeveloper() {
@@ -226,8 +262,7 @@ private fun Main(player: Player, prefs: Prefs) {
     var granted by remember { mutableIntStateOf(0) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) granted++ }
     val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
-    LaunchedEffect(tab) { if (tab == Tab.Library && songs.isEmpty()) ask.launch(permission) }
-    LaunchedEffect(granted) {
+        LaunchedEffect(granted) {
         songs = withContext(Dispatchers.IO) { runCatching { loadSongs(context) }.getOrDefault(emptyList()) }
     }
     LaunchedEffect(Unit) {
@@ -245,7 +280,9 @@ private fun Main(player: Player, prefs: Prefs) {
         }
     }
 
-    val likes = remember { Likes(context) }
+    val library = remember { Library(context) }
+    LaunchedEffect(player.song?.uri) { player.song?.let(library::played) }
+    LaunchedEffect(prefs.speed, prefs.skipSilence) { player.tune(prefs.speed / 100f, prefs.skipSilence) }
     val art = rememberArt(player.song)
     val scroll = remember {
         object : NestedScrollConnection {
@@ -260,7 +297,7 @@ private fun Main(player: Player, prefs: Prefs) {
     Box(Modifier.fillMaxSize().background(Mist)) {
         Box(Modifier.fillMaxSize().hazeSource(state = haze).nestedScroll(scroll)) {
             FluidBackground(Mist, listOf(Color(0x336C8CFF), Color(0x337FD8D0), Color(0x22A58BEA)))
-            TabPage(tab, songs, likes, prefs, onSettings = { screen = Screen.Settings }, onAllow = { ask.launch(permission) }, onQueue = { player.enqueue(it) }) { list, i -> player.play(list, i) }
+            TabPage(tab, songs, library, player, prefs, onSettings = { screen = Screen.Settings }, onAllow = { ask.launch(permission) })
         }
         BottomBar(
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(12.dp),
@@ -285,116 +322,13 @@ private fun Main(player: Player, prefs: Prefs) {
     ) { current ->
         when (current) {
             Screen.Main -> Spacer(Modifier.fillMaxSize())
-            Screen.Player -> NowPlaying(player, art, prefs, likes, onClose = { screen = Screen.Main }, onLyrics = { screen = Screen.Lyrics })
+            Screen.Player -> NowPlaying(player, art, prefs, library, onClose = { screen = Screen.Main }, onLyrics = { screen = Screen.Lyrics })
             Screen.Lyrics -> LyricsScreen(player, art, prefs, onClose = { screen = Screen.Player })
-            Screen.Settings -> Settings(prefs, onBack = { screen = Screen.Main }, onAbout = { screen = Screen.About })
+            Screen.Settings -> Settings(prefs, player, library, onBack = { screen = Screen.Main }, onAbout = { screen = Screen.About })
             Screen.About -> Page("About", onBack = { screen = Screen.Settings }) {
                 AboutDeveloper()
                 Card { Text("Credits", fontWeight = FontWeight.Bold); Body("NewPipeExtractor by Team NewPipe, AndroidX Media3, Haze by Chris Banes, and lyrics from LRCLIB. Features and motion inspired by MochyMusic. Lumi is licensed under GPL-3.0.") }
-                Card { Text("Version", fontWeight = FontWeight.Bold); Body("0.3.0") }
-            }
-        }
-    }
-}
-
-private val moods = listOf("Top hits", "Chill", "Sinhala songs", "Tamil hits", "Hindi hits", "Lo-fi", "Workout", "K-pop")
-
-@Composable
-private fun TabPage(
-    tab: Tab,
-    songs: List<Song>,
-    likes: Likes,
-    prefs: Prefs,
-    onSettings: () -> Unit,
-    onAllow: () -> Unit,
-    onQueue: (Song) -> Unit,
-    onPlay: (List<Song>, Int) -> Unit,
-) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var mood by rememberSaveable { mutableStateOf(moods.first()) }
-    var results by remember { mutableStateOf(emptyList<Song>()) }
-    var status by remember { mutableStateOf("") }
-    var attempt by remember { mutableIntStateOf(0) }
-    val wanted = when (tab) {
-        Tab.Home -> mood
-        Tab.Search -> query.trim()
-        else -> ""
-    }
-    LaunchedEffect(wanted, attempt) {
-        results = emptyList()
-        status = ""
-        if (wanted.isEmpty()) return@LaunchedEffect
-        delay(500)
-        status = "Loading…"
-        runCatching { runInterruptible(Dispatchers.IO) { Online.search(wanted) } }
-            .onSuccess { results = it; status = if (it.isEmpty()) "Nothing found." else "" }
-            .onFailure { if (it is CancellationException) throw it; status = "Couldn't reach YouTube Music. Tap to retry." }
-    }
-    var likedOnly by rememberSaveable { mutableStateOf(false) }
-    val shown = if (tab != Tab.Library) results else if (likedOnly) likes.songs.toList() else songs
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(20.dp, 16.dp, 20.dp, 210.dp)) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val heading = if (tab == Tab.Home && prefs.name.isNotBlank()) "Hi, ${prefs.name}" else tab.label
-                Text(heading, Modifier.weight(1f), fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Box(Modifier.size(44.dp).clip(CircleShape).background(Color.White).clickable(onClick = onSettings), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Settings, "Settings", tint = Accent)
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-        }
-        if (tab == Tab.Community) {
-            item { Card { Text("Community is coming soon", fontWeight = FontWeight.Bold); Body("Live chat needs a server, so it will arrive in a later build.") } }
-        }
-        if (tab == Tab.Home) item {
-            LazyRow(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(moods) { name ->
-                    Text(
-                        name,
-                        Modifier.clip(CircleShape).background(if (name == mood) Accent else Color.White).clickable { mood = name }.padding(16.dp, 10.dp),
-                        color = if (name == mood) Color.White else Ink,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        }
-        if (tab == Tab.Search) item {
-            Box(Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(CircleShape).background(Color.White).padding(20.dp, 14.dp)) {
-                if (query.isEmpty()) Text("Search YouTube Music", color = Soft)
-                BasicTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, textStyle = TextStyle(color = Ink, fontSize = 16.sp))
-            }
-        }
-        if (tab != Tab.Library && status.isNotEmpty()) item {
-            Text(status, Modifier.fillMaxWidth().clickable { attempt++ }.padding(vertical = 16.dp), color = Soft)
-        }
-        if (tab == Tab.Library) item {
-            Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(false to "On this phone", true to "Liked").forEach { (value, label) ->
-                    Text(
-                        label,
-                        Modifier.clip(CircleShape).background(if (likedOnly == value) Accent else Color.White).bouncy { likedOnly = value }.padding(16.dp, 10.dp),
-                        color = if (likedOnly == value) Color.White else Ink,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        }
-        if (tab == Tab.Library && likedOnly && likes.songs.isEmpty()) item { Body("Songs you like will show up here.") }
-        if (tab == Tab.Library && !likedOnly && songs.isEmpty()) item {
-            Card {
-                Text("No songs on this phone", fontWeight = FontWeight.Bold)
-                Body("Allow access to see music saved here.")
-                TextButton(onClick = onAllow) { Text("Allow access") }
-            }
-        }
-        itemsIndexed(shown) { i, song ->
-            // Swipe a song to the right to queue it.
-            Row(Modifier.fillMaxWidth().swipe(null, { onQueue(song) }).clip(RoundedCornerShape(16.dp)).bouncy { onPlay(shown, i) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Cover(rememberArt(song), Modifier.size(52.dp))
-                Column(Modifier.padding(start = 14.dp)) {
-                    Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, color = Ink)
-                    Text(song.artist, maxLines = 1, fontSize = 13.sp, color = Soft)
-                }
+                Card { Text("Version", fontWeight = FontWeight.Bold); Body("0.4.0") }
             }
         }
     }
@@ -415,6 +349,10 @@ private fun BottomBar(
     val song = player.song
     val mini: @Composable (Modifier) -> Unit = { m ->
         if (song != null) Glass(haze, glass, m.height(60.dp).clip(CircleShape).clickable(onClick = onOpen)) {
+            val done = if (player.duration > 0) (player.position.toFloat() / player.duration).coerceIn(0f, 1f) else 0f
+            Box(Modifier.align(Alignment.BottomStart).padding(horizontal = 24.dp).fillMaxWidth()) {
+                Box(Modifier.fillMaxWidth(done).height(2.dp).background(Accent))
+            }
             Row(Modifier.fillMaxSize().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Cover(art, Modifier.size(44.dp), 22)
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
@@ -485,38 +423,6 @@ fun Page(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() 
 }
 
 @Composable
-private fun Card(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.White).padding(18.dp), content = content)
-}
-
-@Composable
-private fun Settings(prefs: Prefs, onBack: () -> Unit, onAbout: () -> Unit) {
-    Page("Settings", onBack) {
-        Card {
-            Setting(Icons.Rounded.BlurOn, Accent, "Liquid Glass", "Frosted bars that blur what's behind", prefs.glass) { prefs.glass = it }
-            Setting(Icons.Rounded.Palette, Color(0xFF8C75D6), "Album colours", "Tint the player from the cover art", prefs.albumColours) { prefs.albumColours = it }
-            Setting(Icons.Rounded.Lyrics, Mint, "Word-by-word lyrics", "When the file has word timing", prefs.wordByWord) { prefs.wordByWord = it }
-        }
-        Card {
-            Row(Modifier.fillMaxWidth().clickable(onClick = onAbout).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Info, null, tint = Accent)
-                Text("About Lumi", Modifier.weight(1f).padding(start = 14.dp), fontSize = 17.sp)
-                Icon(Icons.Rounded.ChevronRight, null, tint = Soft)
-            }
-        }
-    }
-}
-
-@Composable
-private fun Setting(icon: ImageVector, tint: Color, title: String, note: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(tint), contentAlignment = Alignment.Center) {
-            Icon(icon, null, Modifier.size(22.dp), tint = Color.White)
-        }
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Text(note, fontSize = 12.sp, color = Soft)
-        }
-        Toggle(checked, onChange)
-    }
+fun Card(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Panel).padding(18.dp), content = content)
 }

@@ -108,7 +108,7 @@ private fun Header(player: Player, onClose: () -> Unit, menu: @Composable Column
 }
 
 @Composable
-fun NowPlaying(player: Player, art: Art?, prefs: Prefs, likes: Likes, onClose: () -> Unit, onLyrics: () -> Unit) {
+fun NowPlaying(player: Player, art: Art?, prefs: Prefs, library: Library, onClose: () -> Unit, onLyrics: () -> Unit) {
     var queueOpen by remember { mutableStateOf(false) }
     var pull by remember { mutableFloatStateOf(0f) }
     val settle by animateFloatAsState(pull, spring(dampingRatio = 0.8f), label = "pull")
@@ -147,7 +147,7 @@ fun NowPlaying(player: Player, art: Art?, prefs: Prefs, likes: Likes, onClose: (
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Mode(Icons.Rounded.Shuffle, "Shuffle", player.shuffle) { player.toggleShuffle() }
                 Mode(if (player.repeat == 1) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", player.repeat != 0) { player.cycleRepeat() }
-                player.song?.let { song -> LikeButton(likes.has(song), Color.White) { likes.toggle(song) } }
+                player.song?.let { song -> LikeButton(library.isLiked(song), Color.White) { library.toggleLike(song) } }
                 Mode(Icons.Rounded.Lyrics, "Lyrics", false, onLyrics)
                 Mode(Icons.Rounded.QueueMusic, "Queue", false) { queueOpen = true }
             }
@@ -241,7 +241,7 @@ fun LyricsScreen(player: Player, art: Art?, prefs: Prefs, onClose: () -> Unit) {
                 if (shown == null || shown.lines.isEmpty()) {
                     Text(status, Modifier.align(Alignment.Center), color = Color.White, fontSize = 18.sp)
                 } else if (shown.synced) {
-                    FlowingLyrics(shown, player, prefs.wordByWord) { picker.launch(arrayOf("*/*")) }
+                    FlowingLyrics(shown, player, prefs) { picker.launch(arrayOf("*/*")) }
                 } else {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 24.dp)) {
                         shown.lines.forEach { Text(it.text, color = Color.White, fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp)) }
@@ -266,7 +266,8 @@ private fun Footer(source: String, onChange: () -> Unit) {
 
 /** Each line springs to its new place slightly after the one above it. */
 @Composable
-private fun FlowingLyrics(lyrics: Lyrics, player: Player, wordByWord: Boolean, onChange: () -> Unit) {
+private fun FlowingLyrics(lyrics: Lyrics, player: Player, prefs: Prefs, onChange: () -> Unit) {
+    val wordByWord = prefs.wordByWord
     val lines = lyrics.lines
     val active = lines.indexOfLast { it.start <= player.position }.coerceAtLeast(0)
     val heights = remember(lyrics) { mutableStateMapOf<Int, Int>() }
@@ -285,7 +286,7 @@ private fun FlowingLyrics(lyrics: Lyrics, player: Player, wordByWord: Boolean, o
                 val target = offsetOf(i)
                 val y = remember { Animatable(target.toFloat()) }
                 LaunchedEffect(target) {
-                    delay(((i - active + 1).coerceIn(0, 6) * 55).toLong())
+                    if (!calm) delay(((i - active + 1).coerceIn(0, 6) * 55).toLong())
                     y.animateTo(target.toFloat(), spring(dampingRatio = 0.72f, stiffness = 120f))
                 }
                 val place = Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true)
@@ -316,8 +317,9 @@ private fun FlowingLyrics(lyrics: Lyrics, player: Player, wordByWord: Boolean, o
                             shadow = if (far == 0) androidx.compose.ui.graphics.Shadow(Color.White.copy(alpha = 0.45f), blurRadius = 24f) else null,
                         ),
                         color = Color.White,
-                        fontSize = 28.sp,
-                        lineHeight = 34.sp,
+                        fontSize = prefs.lyricSize.sp,
+                        lineHeight = (prefs.lyricSize + 6).sp,
+                        textAlign = if (prefs.lyricCentre) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start,
                         fontWeight = FontWeight.ExtraBold,
                     )
                 }

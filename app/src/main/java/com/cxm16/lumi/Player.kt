@@ -8,8 +8,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
-import org.json.JSONArray
-import org.json.JSONObject
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.media3.common.MediaMetadata
@@ -54,29 +52,6 @@ private val artCache = LruCache<Uri, Art>(60)
 fun cachedArt(context: Context, song: Song): Art = artCache.get(song.uri) ?: loadArt(context, song).also {
     // A failed download is not cached, so it is retried next time.
     if (it.image != null) artCache.put(song.uri, it)
-}
-
-/** Liked songs, saved on the phone. */
-class Likes(context: Context) {
-    private val store = context.getSharedPreferences("likes", Context.MODE_PRIVATE)
-    val songs = mutableStateListOf<Song>().apply {
-        runCatching {
-            val saved = JSONArray(store.getString("songs", "[]"))
-            for (i in 0 until saved.length()) {
-                val o = saved.getJSONObject(i)
-                add(Song(Uri.parse(o.getString("uri")), o.getString("title"), o.getString("artist"), o.optString("art").ifEmpty { null }))
-            }
-        }
-    }
-
-    fun has(song: Song) = songs.any { it.uri == song.uri }
-
-    fun toggle(song: Song) {
-        if (!songs.removeAll { it.uri == song.uri }) songs.add(0, song)
-        val out = JSONArray()
-        songs.forEach { out.put(JSONObject().put("uri", it.uri.toString()).put("title", it.title).put("artist", it.artist).put("art", it.artUrl ?: "")) }
-        store.edit().putString("songs", out.toString()).apply()
-    }
 }
 
 /** Cover art plus its average colour, used to tint the player. */
@@ -157,6 +132,18 @@ class Player private constructor(context: Context) {
         if (queue.isEmpty()) return play(listOf(song), 0)
         queue.add(song)
         exo.addMediaItem(item(song))
+    }
+
+    fun playNext(song: Song) {
+        if (queue.isEmpty()) return play(listOf(song), 0)
+        val at = (exo.currentMediaItemIndex + 1).coerceAtMost(queue.size)
+        queue.add(at, song)
+        exo.addMediaItem(at, item(song))
+    }
+
+    fun tune(speed: Float, skipSilence: Boolean) {
+        exo.setPlaybackSpeed(speed)
+        exo.skipSilenceEnabled = skipSilence
     }
 
     fun jump(to: Int) { exo.seekTo(to, 0); exo.prepare(); exo.play(); tick() }
