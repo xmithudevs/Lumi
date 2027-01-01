@@ -272,14 +272,6 @@ private fun Main(player: Player, prefs: Prefs) {
         }
     }
 
-    BackHandler(screen != Screen.Main) {
-        screen = when (screen) {
-            Screen.Lyrics -> Screen.Player
-            Screen.About -> Screen.Settings
-            else -> Screen.Main
-        }
-    }
-
     val library = remember { Library(context) }
     LaunchedEffect(player.song?.uri) { player.song?.let(library::played) }
     LaunchedEffect(prefs.speed, prefs.skipSilence) { player.tune(prefs.speed / 100f, prefs.skipSilence) }
@@ -306,6 +298,14 @@ private fun Main(player: Player, prefs: Prefs) {
             onOpen = { screen = Screen.Player },
         )
     }
+    BackHandler(screen != Screen.Main) {
+        screen = when (screen) {
+            Screen.Lyrics -> Screen.Player
+            Screen.About -> Screen.Settings
+            else -> Screen.Main
+        }
+    }
+
     AnimatedContent(
         screen,
         transitionSpec = {
