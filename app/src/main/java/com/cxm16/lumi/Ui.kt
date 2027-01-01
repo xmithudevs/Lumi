@@ -148,7 +148,7 @@ private fun Cover(art: Art?, modifier: Modifier, corner: Int = 12) {
 private fun rememberArt(song: Song?): Art? {
     val context = LocalContext.current
     val art by produceState<Art?>(null, song) {
-        value = song?.let { withContext(Dispatchers.IO) { loadArt(context, it) } }
+        value = song?.let { withContext(Dispatchers.IO) { cachedArt(context, it) } }
     }
     return art
 }
@@ -245,6 +245,7 @@ private fun Main(player: Player, prefs: Prefs) {
         }
     }
 
+    val likes = remember { Likes(context) }
     val art = rememberArt(player.song)
     val scroll = remember {
         object : NestedScrollConnection {
@@ -255,31 +256,42 @@ private fun Main(player: Player, prefs: Prefs) {
         }
     }
 
+    // The main page stays composed underneath, so its scroll and results survive.
+    Box(Modifier.fillMaxSize().background(Mist)) {
+        Box(Modifier.fillMaxSize().hazeSource(state = haze).nestedScroll(scroll)) {
+            FluidBackground(Mist, listOf(Color(0x336C8CFF), Color(0x337FD8D0), Color(0x22A58BEA)))
+            TabPage(tab, songs, likes, prefs, onSettings = { screen = Screen.Settings }, onAllow = { ask.launch(permission) }, onQueue = { player.enqueue(it) }) { list, i -> player.play(list, i) }
+        }
+        BottomBar(
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(12.dp),
+            haze, prefs.glass, compact, tab, player, art,
+            onTab = { tab = it; compact = false },
+            onOpen = { screen = Screen.Player },
+        )
+    }
     AnimatedContent(
         screen,
-        transitionSpec = { (fadeIn(tween(280)) + scaleIn(initialScale = 0.96f)) togetherWith fadeOut(tween(180)) },
+        transitionSpec = {
+            val rise = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.82f, stiffness = 300f)
+            when {
+                initialState == Screen.Main && targetState == Screen.Player ->
+                    slideInVertically(rise) { it } togetherWith fadeOut()
+                initialState == Screen.Player && targetState == Screen.Main ->
+                    (fadeIn() togetherWith slideOutVertically(rise) { it }).apply { targetContentZIndex = -1f }
+                else -> (fadeIn(tween(280)) + scaleIn(initialScale = 0.94f)) togetherWith fadeOut(tween(180))
+            }
+        },
         label = "screen",
     ) { current ->
         when (current) {
-            Screen.Main -> Box(Modifier.fillMaxSize().background(Mist)) {
-                Box(Modifier.fillMaxSize().hazeSource(state = haze).nestedScroll(scroll)) {
-                    FluidBackground(Mist, listOf(Color(0x336C8CFF), Color(0x337FD8D0), Color(0x22A58BEA)))
-                    TabPage(tab, songs, prefs, onSettings = { screen = Screen.Settings }, onAllow = { ask.launch(permission) }) { list, i -> player.play(list, i) }
-                }
-                BottomBar(
-                    Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(12.dp),
-                    haze, prefs.glass, compact, tab, player, art,
-                    onTab = { tab = it; compact = false },
-                    onOpen = { screen = Screen.Player },
-                )
-            }
-            Screen.Player -> NowPlaying(player, art, prefs, onClose = { screen = Screen.Main }, onLyrics = { screen = Screen.Lyrics })
+            Screen.Main -> Spacer(Modifier.fillMaxSize())
+            Screen.Player -> NowPlaying(player, art, prefs, likes, onClose = { screen = Screen.Main }, onLyrics = { screen = Screen.Lyrics })
             Screen.Lyrics -> LyricsScreen(player, art, prefs, onClose = { screen = Screen.Player })
             Screen.Settings -> Settings(prefs, onBack = { screen = Screen.Main }, onAbout = { screen = Screen.About })
             Screen.About -> Page("About", onBack = { screen = Screen.Settings }) {
                 AboutDeveloper()
-                Card { Text("Credits", fontWeight = FontWeight.Bold); Body("NewPipeExtractor by Team NewPipe, AndroidX Media3, Haze by Chris Banes, and lyrics from LRCLIB. Lumi is licensed under GPL-3.0.") }
-                Card { Text("Version", fontWeight = FontWeight.Bold); Body("0.2.0") }
+                Card { Text("Credits", fontWeight = FontWeight.Bold); Body("NewPipeExtractor by Team NewPipe, AndroidX Media3, Haze by Chris Banes, and lyrics from LRCLIB. Features and motion inspired by MochyMusic. Lumi is licensed under GPL-3.0.") }
+                Card { Text("Version", fontWeight = FontWeight.Bold); Body("0.3.0") }
             }
         }
     }
@@ -291,9 +303,11 @@ private val moods = listOf("Top hits", "Chill", "Sinhala songs", "Tamil hits", "
 private fun TabPage(
     tab: Tab,
     songs: List<Song>,
+    likes: Likes,
     prefs: Prefs,
     onSettings: () -> Unit,
     onAllow: () -> Unit,
+    onQueue: (Song) -> Unit,
     onPlay: (List<Song>, Int) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -316,7 +330,8 @@ private fun TabPage(
             .onSuccess { results = it; status = if (it.isEmpty()) "Nothing found." else "" }
             .onFailure { if (it is CancellationException) throw it; status = "Couldn't reach YouTube Music. Tap to retry." }
     }
-    val shown = if (tab == Tab.Library) songs else results
+    var likedOnly by rememberSaveable { mutableStateOf(false) }
+    val shown = if (tab != Tab.Library) results else if (likedOnly) likes.songs.toList() else songs
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(20.dp, 16.dp, 20.dp, 210.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -352,7 +367,20 @@ private fun TabPage(
         if (tab != Tab.Library && status.isNotEmpty()) item {
             Text(status, Modifier.fillMaxWidth().clickable { attempt++ }.padding(vertical = 16.dp), color = Soft)
         }
-        if (tab == Tab.Library && songs.isEmpty()) item {
+        if (tab == Tab.Library) item {
+            Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(false to "On this phone", true to "Liked").forEach { (value, label) ->
+                    Text(
+                        label,
+                        Modifier.clip(CircleShape).background(if (likedOnly == value) Accent else Color.White).bouncy { likedOnly = value }.padding(16.dp, 10.dp),
+                        color = if (likedOnly == value) Color.White else Ink,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+        if (tab == Tab.Library && likedOnly && likes.songs.isEmpty()) item { Body("Songs you like will show up here.") }
+        if (tab == Tab.Library && !likedOnly && songs.isEmpty()) item {
             Card {
                 Text("No songs on this phone", fontWeight = FontWeight.Bold)
                 Body("Allow access to see music saved here.")
@@ -360,7 +388,8 @@ private fun TabPage(
             }
         }
         itemsIndexed(shown) { i, song ->
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onPlay(shown, i) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Swipe a song to the right to queue it.
+            Row(Modifier.fillMaxWidth().swipe(null, { onQueue(song) }).clip(RoundedCornerShape(16.dp)).bouncy { onPlay(shown, i) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Cover(rememberArt(song), Modifier.size(52.dp))
                 Column(Modifier.padding(start = 14.dp)) {
                     Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, color = Ink)

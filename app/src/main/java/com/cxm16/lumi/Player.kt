@@ -5,6 +5,14 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
+import org.json.JSONArray
+import org.json.JSONObject
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.media3.common.MediaMetadata
 import android.provider.MediaStore
 import android.util.Size
 import java.net.URL
@@ -41,6 +49,36 @@ fun loadSongs(context: Context): List<Song> {
     return out
 }
 
+private val artCache = LruCache<Uri, Art>(60)
+
+fun cachedArt(context: Context, song: Song): Art = artCache.get(song.uri) ?: loadArt(context, song).also {
+    // A failed download is not cached, so it is retried next time.
+    if (it.image != null) artCache.put(song.uri, it)
+}
+
+/** Liked songs, saved on the phone. */
+class Likes(context: Context) {
+    private val store = context.getSharedPreferences("likes", Context.MODE_PRIVATE)
+    val songs = mutableStateListOf<Song>().apply {
+        runCatching {
+            val saved = JSONArray(store.getString("songs", "[]"))
+            for (i in 0 until saved.length()) {
+                val o = saved.getJSONObject(i)
+                add(Song(Uri.parse(o.getString("uri")), o.getString("title"), o.getString("artist"), o.optString("art").ifEmpty { null }))
+            }
+        }
+    }
+
+    fun has(song: Song) = songs.any { it.uri == song.uri }
+
+    fun toggle(song: Song) {
+        if (!songs.removeAll { it.uri == song.uri }) songs.add(0, song)
+        val out = JSONArray()
+        songs.forEach { out.put(JSONObject().put("uri", it.uri.toString()).put("title", it.title).put("artist", it.artist).put("art", it.artUrl ?: "")) }
+        store.edit().putString("songs", out.toString()).apply()
+    }
+}
+
 /** Cover art plus its average colour, used to tint the player. */
 fun loadArt(context: Context, song: Song): Art {
     val bitmap = if (song.artUrl != null) {
@@ -56,20 +94,33 @@ fun loadArt(context: Context, song: Song): Art {
     return Art(bitmap?.asImageBitmap(), Color(androidx.core.graphics.ColorUtils.blendARGB(color.toArgb(), 0xFF101225.toInt(), 0.3f)))
 }
 
-class Player(context: Context) {
+class Player private constructor(context: Context) {
+    companion object {
+        private var instance: Player? = null
+        fun get(context: Context) = instance ?: Player(context.applicationContext).also { instance = it }
+    }
+
     private val source = ResolvingDataSource.Factory(
         DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setUserAgent(USER_AGENT).setAllowCrossProtocolRedirects(true)),
     ) { spec ->
         // Runs on the loader thread, so the lookup may block.
         if (spec.uri.host?.endsWith("youtube.com") == true) spec.withUri(Online.resolve(spec.uri)) else spec
     }
-    private val exo = ExoPlayer.Builder(context)
+    val exo: ExoPlayer = ExoPlayer.Builder(context)
         .setMediaSourceFactory(DefaultMediaSourceFactory(source))
         .setWakeMode(C.WAKE_MODE_NETWORK)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
         .setHandleAudioBecomingNoisy(true)
         .build()
-    private var queue = emptyList<Song>()
+    val queue = mutableStateListOf<Song>()
+    var index by mutableIntStateOf(0)
+        private set
+    var shuffle by mutableStateOf(false)
+        private set
+    var repeat by mutableIntStateOf(0)
+        private set
+    var sleepAt by mutableLongStateOf(0L)
+        private set
 
     var song by mutableStateOf<Song?>(null)
         private set
@@ -85,16 +136,52 @@ class Player(context: Context) {
     var loading by mutableStateOf(false)
         private set
 
-    fun play(list: List<Song>, index: Int) {
-        queue = list
-        exo.setMediaItems(list.map { MediaItem.fromUri(it.uri) }, index, 0)
+    private fun item(song: Song) = MediaItem.Builder()
+        .setUri(song.uri)
+        .setMediaMetadata(
+            MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
+                .setArtworkUri(song.artUrl?.let(Uri::parse)).build(),
+        )
+        .build()
+
+    fun play(list: List<Song>, start: Int) {
+        queue.clear()
+        queue.addAll(list)
+        exo.setMediaItems(list.map(::item), start, 0)
         exo.prepare()
         exo.play()
         tick()
     }
 
+    fun enqueue(song: Song) {
+        if (queue.isEmpty()) return play(listOf(song), 0)
+        queue.add(song)
+        exo.addMediaItem(item(song))
+    }
+
+    fun jump(to: Int) { exo.seekTo(to, 0); exo.prepare(); exo.play(); tick() }
+
+    fun remove(at: Int) {
+        if (at !in queue.indices) return
+        queue.removeAt(at)
+        exo.removeMediaItem(at)
+        tick()
+    }
+
+    fun toggleShuffle() { exo.shuffleModeEnabled = !exo.shuffleModeEnabled; tick() }
+    fun cycleRepeat() { exo.repeatMode = (exo.repeatMode + 1) % 3; tick() }
+
+    fun sleep(minutes: Int) {
+        sleepAt = if (minutes == 0) 0 else System.currentTimeMillis() + minutes * 60_000L
+        timer.removeCallbacks(pause)
+        if (minutes > 0) timer.postDelayed(pause, minutes * 60_000L)
+    }
+
     fun tick() {
-        song = queue.getOrNull(exo.currentMediaItemIndex)
+        index = exo.currentMediaItemIndex
+        song = queue.getOrNull(index)
+        shuffle = exo.shuffleModeEnabled
+        repeat = exo.repeatMode
         playing = exo.isPlaying
         position = exo.currentPosition
         duration = exo.duration.coerceAtLeast(0)
@@ -110,5 +197,7 @@ class Player(context: Context) {
     fun next() { exo.seekToNext(); tick() }
     fun previous() { exo.seekToPrevious(); tick() }
     fun seek(to: Long) { exo.seekTo(to); tick() }
-    fun release() = exo.release()
+
+    private val timer = Handler(Looper.getMainLooper())
+    private val pause = Runnable { exo.pause(); sleepAt = 0 }
 }

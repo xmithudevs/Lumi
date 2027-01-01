@@ -7,6 +7,9 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -105,17 +108,34 @@ private fun Header(player: Player, onClose: () -> Unit, menu: @Composable Column
 }
 
 @Composable
-fun NowPlaying(player: Player, art: Art?, prefs: Prefs, onClose: () -> Unit, onLyrics: () -> Unit) {
+fun NowPlaying(player: Player, art: Art?, prefs: Prefs, likes: Likes, onClose: () -> Unit, onLyrics: () -> Unit) {
+    var queueOpen by remember { mutableStateOf(false) }
+    var pull by remember { mutableFloatStateOf(0f) }
+    val settle by animateFloatAsState(pull, spring(dampingRatio = 0.8f), label = "pull")
     val scale by animateFloatAsState(if (player.playing) 1f else 0.85f, spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessLow), label = "cover")
-    Box(Modifier.fillMaxSize()) {
+    // Pull down anywhere to close.
+    Box(
+        Modifier.fillMaxSize().offset { IntOffset(0, settle.roundToInt()) }.pointerInput(Unit) {
+            detectVerticalDragGestures(
+                onDragEnd = { if (pull > size.height * 0.18f) onClose() else pull = 0f },
+                onDragCancel = { pull = 0f },
+            ) { _, dy -> pull = (pull + dy).coerceAtLeast(0f) }
+        },
+    ) {
         Backdrop(art, prefs)
         Column(Modifier.fillMaxSize().systemBarsPadding().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Header(player, onClose) { close ->
                 DropdownMenuItem({ Text("Lyrics") }, { close(); onLyrics() }, leadingIcon = { Icon(Icons.Rounded.Lyrics, null) })
+                listOf(15, 30, 60).forEach { minutes ->
+                    DropdownMenuItem({ Text("Sleep in $minutes min") }, { close(); player.sleep(minutes) }, leadingIcon = { Icon(Icons.Rounded.Bedtime, null) })
+                }
+                if (player.sleepAt > 0) DropdownMenuItem({ Text("Cancel sleep timer") }, { close(); player.sleep(0) })
             }
             Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
                 Box(
-                    Modifier.aspectRatio(1f).fillMaxSize(scale).clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = 0.15f)),
+                    Modifier.aspectRatio(1f).fillMaxSize(scale)
+                        .swipe({ player.next() }, { player.previous() }, tilt = true)
+                        .clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = 0.15f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     val image = art?.image
@@ -124,7 +144,47 @@ fun NowPlaying(player: Player, art: Art?, prefs: Prefs, onClose: () -> Unit, onL
                 }
             }
             Controls(player)
-            TextButton(onClick = onLyrics) { Text("Lyrics", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Mode(Icons.Rounded.Shuffle, "Shuffle", player.shuffle) { player.toggleShuffle() }
+                Mode(if (player.repeat == 1) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat, "Repeat", player.repeat != 0) { player.cycleRepeat() }
+                player.song?.let { song -> LikeButton(likes.has(song), Color.White) { likes.toggle(song) } }
+                Mode(Icons.Rounded.Lyrics, "Lyrics", false, onLyrics)
+                Mode(Icons.Rounded.QueueMusic, "Queue", false) { queueOpen = true }
+            }
+        }
+    }
+    if (queueOpen) Queue(player) { queueOpen = false }
+}
+
+@Composable
+private fun Mode(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, on: Boolean, onClick: () -> Unit) {
+    val back by animateColorAsState(Color.White.copy(alpha = if (on) 0.28f else 0f), label = "mode")
+    Box(Modifier.size(48.dp).clip(CircleShape).background(back).bouncy(onClick), contentAlignment = Alignment.Center) {
+        Icon(icon, label, tint = Color.White)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Queue(player: Player, onClose: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = Mist) {
+        Text("Up next", Modifier.padding(horizontal = 24.dp), fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Ink)
+        Text("Swipe a song sideways to remove it", Modifier.padding(horizontal = 24.dp), fontSize = 13.sp, color = Soft)
+        LazyColumn(Modifier.fillMaxWidth(), state = rememberLazyListState(player.index), contentPadding = PaddingValues(12.dp)) {
+            itemsIndexed(player.queue) { i, song ->
+                key(song.uri, i) {
+                    val current = i == player.index
+                    Column(
+                        Modifier.fillMaxWidth().swipe({ player.remove(i) }, { player.remove(i) })
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (current) Accent.copy(alpha = 0.14f) else Color.Transparent)
+                            .bouncy { player.jump(i) }.padding(14.dp),
+                    ) {
+                        Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (current) Accent else Ink, fontWeight = FontWeight.SemiBold)
+                        Text(song.artist, maxLines = 1, fontSize = 13.sp, color = Soft)
+                    }
+                }
+            }
         }
     }
 }
@@ -252,6 +312,9 @@ private fun FlowingLyrics(lyrics: Lyrics, player: Player, wordByWord: Boolean, o
                             .padding(vertical = 12.dp)
                             .alpha(alpha)
                             .blur(soft, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Unbounded),
+                        style = androidx.compose.ui.text.TextStyle(
+                            shadow = if (far == 0) androidx.compose.ui.graphics.Shadow(Color.White.copy(alpha = 0.45f), blurRadius = 24f) else null,
+                        ),
                         color = Color.White,
                         fontSize = 28.sp,
                         lineHeight = 34.sp,
