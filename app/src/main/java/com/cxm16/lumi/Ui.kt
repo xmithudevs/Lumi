@@ -13,6 +13,8 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,7 +46,9 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
@@ -221,7 +226,7 @@ private fun Main(player: Player, prefs: Prefs) {
     var granted by remember { mutableIntStateOf(0) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) granted++ }
     val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
-    LaunchedEffect(Unit) { ask.launch(permission) }
+    LaunchedEffect(tab) { if (tab == Tab.Library && songs.isEmpty()) ask.launch(permission) }
     LaunchedEffect(granted) {
         songs = withContext(Dispatchers.IO) { runCatching { loadSongs(context) }.getOrDefault(emptyList()) }
     }
@@ -273,12 +278,14 @@ private fun Main(player: Player, prefs: Prefs) {
             Screen.Settings -> Settings(prefs, onBack = { screen = Screen.Main }, onAbout = { screen = Screen.About })
             Screen.About -> Page("About", onBack = { screen = Screen.Settings }) {
                 AboutDeveloper()
-                Card { Text("Credits", fontWeight = FontWeight.Bold); Body("AndroidX Media3, Haze by Chris Banes, and lyrics from LRCLIB.") }
-                Card { Text("Version", fontWeight = FontWeight.Bold); Body("0.1.0") }
+                Card { Text("Credits", fontWeight = FontWeight.Bold); Body("NewPipeExtractor by Team NewPipe, AndroidX Media3, Haze by Chris Banes, and lyrics from LRCLIB. Lumi is licensed under GPL-3.0.") }
+                Card { Text("Version", fontWeight = FontWeight.Bold); Body("0.2.0") }
             }
         }
     }
 }
+
+private val moods = listOf("Top hits", "Chill", "Sinhala songs", "Tamil hits", "Hindi hits", "Lo-fi", "Workout", "K-pop")
 
 @Composable
 private fun TabPage(
@@ -289,8 +296,27 @@ private fun TabPage(
     onAllow: () -> Unit,
     onPlay: (List<Song>, Int) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    val shown = if (tab == Tab.Search) songs.filter { it.title.contains(query, true) || it.artist.contains(query, true) } else songs
+    var query by rememberSaveable { mutableStateOf("") }
+    var mood by rememberSaveable { mutableStateOf(moods.first()) }
+    var results by remember { mutableStateOf(emptyList<Song>()) }
+    var status by remember { mutableStateOf("") }
+    var attempt by remember { mutableIntStateOf(0) }
+    val wanted = when (tab) {
+        Tab.Home -> mood
+        Tab.Search -> query.trim()
+        else -> ""
+    }
+    LaunchedEffect(wanted, attempt) {
+        results = emptyList()
+        status = ""
+        if (wanted.isEmpty()) return@LaunchedEffect
+        delay(500)
+        status = "Loading…"
+        runCatching { runInterruptible(Dispatchers.IO) { Online.search(wanted) } }
+            .onSuccess { results = it; status = if (it.isEmpty()) "Nothing found." else "" }
+            .onFailure { if (it is CancellationException) throw it; status = "Couldn't reach YouTube Music. Tap to retry." }
+    }
+    val shown = if (tab == Tab.Library) songs else results
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(20.dp, 16.dp, 20.dp, 210.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -304,36 +330,41 @@ private fun TabPage(
         }
         if (tab == Tab.Community) {
             item { Card { Text("Community is coming soon", fontWeight = FontWeight.Bold); Body("Live chat needs a server, so it will arrive in a later build.") } }
-        } else {
-            if (tab == Tab.Search) item {
-                Box(Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(CircleShape).background(Color.White).padding(20.dp, 14.dp)) {
-                    if (query.isEmpty()) Text("Songs and artists on this phone", color = Soft)
-                    BasicTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, textStyle = TextStyle(color = Ink, fontSize = 16.sp))
+        }
+        if (tab == Tab.Home) item {
+            LazyRow(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(moods) { name ->
+                    Text(
+                        name,
+                        Modifier.clip(CircleShape).background(if (name == mood) Accent else Color.White).clickable { mood = name }.padding(16.dp, 10.dp),
+                        color = if (name == mood) Color.White else Ink,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
-            if (songs.isEmpty()) item {
-                Card {
-                    Text("No songs yet", fontWeight = FontWeight.Bold)
-                    Body("Allow access to music on this phone. Online streaming comes in a later build.")
-                    TextButton(onClick = onAllow) { Text("Allow access") }
-                }
+        }
+        if (tab == Tab.Search) item {
+            Box(Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(CircleShape).background(Color.White).padding(20.dp, 14.dp)) {
+                if (query.isEmpty()) Text("Search YouTube Music", color = Soft)
+                BasicTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, textStyle = TextStyle(color = Ink, fontSize = 16.sp))
             }
-            if (tab == Tab.Home && songs.isNotEmpty()) item {
-                Box(
-                    Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(28.dp))
-                        .background(Brush.linearGradient(listOf(Mint, Accent, Color(0xFF8C75D6))))
-                        .clickable { val mix = songs.shuffled(); onPlay(mix, 0) }.padding(22.dp),
-                    contentAlignment = Alignment.BottomStart,
-                ) { Text("Shuffle your music", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
-                Spacer(Modifier.height(16.dp))
+        }
+        if (tab != Tab.Library && status.isNotEmpty()) item {
+            Text(status, Modifier.fillMaxWidth().clickable { attempt++ }.padding(vertical = 16.dp), color = Soft)
+        }
+        if (tab == Tab.Library && songs.isEmpty()) item {
+            Card {
+                Text("No songs on this phone", fontWeight = FontWeight.Bold)
+                Body("Allow access to see music saved here.")
+                TextButton(onClick = onAllow) { Text("Allow access") }
             }
-            itemsIndexed(shown) { i, song ->
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onPlay(shown, i) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Cover(rememberArt(song), Modifier.size(52.dp))
-                    Column(Modifier.padding(start = 14.dp)) {
-                        Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, color = Ink)
-                        Text(song.artist, maxLines = 1, fontSize = 13.sp, color = Soft)
-                    }
+        }
+        itemsIndexed(shown) { i, song ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onPlay(shown, i) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Cover(rememberArt(song), Modifier.size(52.dp))
+                Column(Modifier.padding(start = 14.dp)) {
+                    Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, color = Ink)
+                    Text(song.artist, maxLines = 1, fontSize = 13.sp, color = Soft)
                 }
             }
         }
@@ -359,7 +390,8 @@ private fun BottomBar(
                 Cover(art, Modifier.size(44.dp), 22)
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                    Text(song.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = Soft)
+                    val note = player.error ?: if (player.loading) "Loading…" else song.artist
+                    Text(note, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = Soft)
                 }
                 IconButton(onClick = { player.toggle() }) {
                     Icon(if (player.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Play or pause", tint = Ink)

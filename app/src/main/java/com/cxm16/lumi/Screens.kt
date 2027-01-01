@@ -95,7 +95,7 @@ private fun Header(player: Player, onClose: () -> Unit, menu: @Composable Column
         RoundButton(Icons.Rounded.KeyboardArrowDown, "Close", onClose)
         Column(Modifier.weight(1f)) {
             Text(player.song?.title ?: "Nothing playing", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(player.song?.artist ?: "", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1)
+            Text(player.error ?: if (player.loading) "Loading…" else player.song?.artist ?: "", color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1)
         }
         Box {
             RoundButton(Icons.Rounded.MoreHoriz, "More") { open = true }
